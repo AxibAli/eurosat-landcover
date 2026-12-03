@@ -1,0 +1,6 @@
+data/
+runs/*/best.pt
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
