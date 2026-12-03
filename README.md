@@ -7,22 +7,20 @@ The goal is not just a high accuracy number. I wanted to find out **where the mo
 choices actually matter**. So the repo includes controlled ablations, a held-out error analysis and Grad-CAM
 visualisations of the model's most confident mistakes.
 
-> **Status:** the pipeline is complete and tested. The results tables below are filled in from `runs/summary.md` after
-> running `./run_experiments.sh`.
-
 ## Results
 
-<!-- Paste runs/summary.md here after running ./run_experiments.sh -->
+All runs: seed 42, the same stratified split (18,900 train / 2,700 val / 5,400 test), 10 epochs (20 for the small
+CNN), T4 GPU on Colab. Per-run metrics and training curves are in [`results/runs/`](results/runs).
 
-| Run | What it tests | Test accuracy | Macro-F1 |
-|---|---|---|---|
-| `resnet18-s42` | ImageNet-pretrained ResNet-18, augmentation (main model) | _TBD_ | _TBD_ |
-| `resnet18-scratch-s42` | Same architecture, random init: how much does ImageNet help? | _TBD_ | _TBD_ |
-| `smallcnn-s42` | 3-block CNN from scratch: is a big model needed at all? | _TBD_ | _TBD_ |
-| `resnet18-noaug-s42` | No flips/rotations: does rotation invariance matter? | _TBD_ | _TBD_ |
-| `resnet18-frac0.05-s42` | Only 5% of training data: how data-efficient is transfer learning? | _TBD_ | _TBD_ |
+| Run | What it tests | Test accuracy | Macro-F1 | Train time |
+|---|---|---|---|---|
+| `resnet18-s42` | ImageNet-pretrained ResNet-18 + augmentation (**main model**) | **98.20%** | **0.981** | 4.1 min |
+| `resnet18-noaug-s42` | Same, without flips/rotations | 98.17% | 0.981 | 3.8 min |
+| `smallcnn-s42` | 3-block CNN from scratch, 20 epochs | 96.72% | 0.966 | 6.6 min |
+| `resnet18-scratch-s42` | ResNet-18, random init | 95.69% | 0.956 | 4.1 min |
+| `resnet18-frac0.05-s42` | Pretrained, only 5% of training data (945 images) | 93.33% | 0.932 | 0.5 min |
 
-For reference, the EuroSAT paper reports 98.57% overall accuracy using all 13 spectral bands.
+For reference, the EuroSAT paper reports 98.57% using all 13 Sentinel-2 bands. This model uses only RGB.
 
 ### Confusion matrix (main model)
 ![confusion matrix](results/confusion_matrix.png)
@@ -31,21 +29,44 @@ For reference, the EuroSAT paper reports 98.57% overall accuracy using all 13 sp
 ![errors](results/hardest_errors.png)
 ![grad-cam](results/gradcam_errors.png)
 
-## What I investigated
+## What I found
 
-<!-- Write these up in your own words after looking at the outputs. These are the questions the code is set up to answer. -->
+**1. Almost all remaining errors are between vegetation classes.** The three weakest classes are PermanentCrop
+(F1 0.964), Pasture (0.967) and HerbaceousVegetation (0.969). The single biggest confusion is Pasture → HerbaceousVegetation
+(11 of 400 pasture tiles, 2.8%). At 10 m/pixel in RGB, these are all "green or brown texture". Separating them is
+a spectral problem more than a spatial one, and that points to the near-infrared and red-edge bands that the RGB
+version drops (see next steps).
 
-1. **Which classes get confused, and is it the model or the data?**
-   Check `top_confusions.md`. Classes like *AnnualCrop ↔ PermanentCrop*, *Pasture ↔ HerbaceousVegetation* and
-   *Highway ↔ River* look similar in RGB at 10 m/pixel. Are the errors spread out or concentrated in a few pairs?
-2. **Are some "errors" actually label noise or mixed tiles?** Look at `hardest_errors.png`. A 640 m × 640 m tile often
-   contains more than one land-cover type, but EuroSAT gives each tile a single label.
-3. **Is the model using the right evidence?** Grad-CAM shows whether a *Highway* prediction focuses on the road
-   itself or on the surrounding fields.
-4. **What does ImageNet pretraining buy for satellite data?** Natural photos and nadir satellite views look very different.
-   Compare the pretrained and scratch runs, especially at 5% data.
-5. **Next step:** the RGB version throws away 10 of Sentinel-2's 13 bands. Near-infrared and SWIR separate vegetation
-   types much better, so the multispectral version should fix the crop/pasture confusions.
+**2. Many confident "errors" are mixed tiles, not model failures.** Looking at the 12 most confident mistakes:
+two River tiles predicted as Highway both contain a road running alongside the water, and Grad-CAM shows the model
+focusing on the road. A Highway tile predicted as River is dominated by a river with a bridge over it. A Residential
+tile predicted as Industrial shows large rectangular buildings. Each 640 m × 640 m tile has one label but often contains
+several land-cover types, so the label, not the model, is the limit here. A multi-label or segmentation setup would
+evaluate this more fairly.
+
+**3. Some errors are about image conditions.** A Forest tile predicted as HerbaceousVegetation is hazy and blue-tinted.
+Atmospheric effects in RGB are a failure mode that a cloud/haze mask or more spectral bands would address.
+
+**4. ImageNet pretraining helps a lot, even though satellite images look nothing like photos.** It gives +2.5 points of
+accuracy (98.20% vs 95.69%) and much faster learning: 94% validation accuracy after one epoch, against 65% from scratch.
+With only 5% of the data (945 images), the pretrained model still reaches 93.3%. Its errors shift to River ↔ Highway and
+SeaLake ↔ Forest (dark, low-texture tiles), which suggests the model needs more data before it learns shape cues.
+
+**5. A small CNN beat ResNet-18 trained from scratch, but the comparison isn't fair yet.** The small CNN got 96.72% vs
+95.69%, but it trained for 20 epochs and ResNet-18 for 10, and the scratch ResNet was still improving at the end
+(validation 95.2% → 95.7% in the last two epochs). I can't conclude that the small model is better until both get
+the same training budget.
+
+**6. Augmentation made no measurable difference on the test set** (98.20% vs 98.17%, which is 2 images out of 5,400).
+Without augmentation the model fits the training set almost perfectly (99.98% train accuracy vs 99.16% with it), so it
+does reduce overfitting, but with a single seed this gap is within noise. Several seeds per configuration are needed
+before calling this either way.
+
+### Next steps
+- **Multispectral input (all 13 bands):** the clearest fix for the vegetation confusions. Needs adapting the first conv layer of a pretrained model to 13 channels.
+- **Multiple seeds** with mean ± std for every configuration, so small differences like finding 6 can be tested properly.
+- **Equal training budgets** for the from-scratch comparison in finding 5.
+- **Remote-sensing pretraining:** compare ImageNet weights with a foundation model pretrained on satellite imagery (e.g. SSL4EO-S12 or Prithvi).
 
 ## Design decisions
 
