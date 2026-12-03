@@ -60,6 +60,8 @@ For reference, the EuroSAT paper reports 98.57% overall accuracy using all 13 sp
 
 ## Run it
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AxibAli/eurosat-landcover/blob/main/run_on_colab.ipynb) runs everything on a free GPU in about 20 minutes.
+
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
